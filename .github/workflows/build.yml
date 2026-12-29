@@ -1,0 +1,159 @@
+
+name: Build Al-Hattar Share APK
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: تحميل ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: إعداد Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: إعداد Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: إعداد Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: فك ضغط المشروع
+        shell: bash
+        run: |
+          mapfile -d '' ZIP_FILES < <(
+            find "$GITHUB_WORKSPACE" -maxdepth 1 \
+              -type f -iname '*.zip' -print0
+          )
+
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "خطأ: يجب وضع ملف ZIP واحد فقط في الصفحة الرئيسية للمستودع."
+            echo "عدد ملفات ZIP الموجودة: ${#ZIP_FILES[@]}"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/app-source"
+          unzip -q "${ZIP_FILES[0]}" -d "$RUNNER_TEMP/app-source"
+
+          PACKAGE_FILE=$(find "$RUNNER_TEMP/app-source" \
+            -name "package.json" \
+            -not -path "*/node_modules/*" \
+            -print -quit)
+
+          if [ -z "$PACKAGE_FILE" ]; then
+            echo "خطأ: لم أجد package.json داخل ملف ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PACKAGE_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "تم العثور على المشروع في: $PROJECT_DIR"
+
+      - name: إنشاء أيقونات أندرويد الناقصة
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python -m pip install Pillow
+
+          python <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+
+          assets = Path("assets")
+          assets.mkdir(exist_ok=True)
+
+          def draw_symbol(image, monochrome=False):
+              draw = ImageDraw.Draw(image)
+              first = "white"
+              second = "white" if monochrome else "#50EBCD"
+              center = "white" if monochrome else "#FFBE41"
+
+              draw.rounded_rectangle(
+                  (180, 310, 740, 400),
+                  radius=45,
+                  fill=first
+              )
+              draw.polygon(
+                  [(700, 220), (860, 355), (700, 490)],
+                  fill=first
+              )
+              draw.rounded_rectangle(
+                  (285, 625, 845, 715),
+                  radius=45,
+                  fill=second
+              )
+              draw.polygon(
+                  [(325, 535), (165, 670), (325, 805)],
+                  fill=second
+              )
+              draw.ellipse(
+                  (460, 465, 564, 569),
+                  fill=center
+              )
+
+          foreground_path = assets / "android-icon-foreground.png"
+          if not foreground_path.exists():
+              foreground = Image.new(
+                  "RGBA", (1024, 1024), (0, 0, 0, 0)
+              )
+              draw_symbol(foreground)
+              foreground.save(foreground_path)
+
+          mono_path = assets / "android-icon-monochrome.png"
+          if not mono_path.exists():
+              mono = Image.new(
+                  "RGBA", (1024, 1024), (0, 0, 0, 0)
+              )
+              draw_symbol(mono, monochrome=True)
+              mono.save(mono_path)
+
+          background_path = assets / "android-icon-background.png"
+          if not background_path.exists():
+              background = Image.new(
+                  "RGB", (1024, 1024), "#12254D"
+              )
+              background.save(background_path)
+          PY
+
+      - name: ضبط إصدارات المكتبات
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm pkg set \
+            'dependencies.react-native-reanimated=4.5.1' \
+            'dependencies.react-native-worklets=0.10.1'
+
+      - name: تثبيت المكتبات
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npm install --legacy-peer-deps
+
+      - name: التحقق من إصدارات المكتبات
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm list react-native react-native-reanimated react-native-worklets
+
+      - name: تجهيز مشروع أندرويد
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: npx expo prebuild --platform android --no-install
+
+      - name: بناء ملف APK
+        working-directory: ${{ env.PROJECT_DIR }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: حفظ ملف APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Al-Hattar-Share-APK
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
